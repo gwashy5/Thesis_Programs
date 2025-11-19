@@ -1,0 +1,900 @@
+---
+title: "Application_rainfall"
+author: "Nicholas Kwaramba"
+date: "2025-08-28"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r}
+rm(list = ls())
+```
+
+```{r}
+library(evd)
+library(extRemes)
+library(VGAM)
+library(ExtDist)
+library(ismev)
+library(fdrtool)
+library(readxl)
+library(numDeriv)
+library(tidyverse)
+library(rgl)
+library(DescTools)
+library(invgamma)
+library(bayestestR)
+library(texmex)
+library(ReIns)
+set.seed(402)
+```
+
+#likelihood setup
+```{r}
+
+logpost2 <- function(theta,u,v,n1){
+  
+  alp=theta[1]
+  eta = theta[2]
+  r=theta[3]
+  pr1<- -alp*1#-alp/(eta)
+  pr2<- -r*1#-alp/(eta)
+  
+  au <-exp((-1/alp)*log(r*u)) #x variable
+  av<- exp((-1/alp)*log(v/r)) #y variable
+  ra<-(r^(-1/eta))+(r^(1/eta))-((r^(-1/alp))+(r^(1/alp)))^(alp/eta)
+  
+  var1 = n1*log(((eta-alp)/(alp))/(ra))
+  var2 = -(1/alp)*sum(log(u))
+  var3 = -(1/alp)*sum(log(v))
+  var4 = (alp/eta - 2)*sum(log(au+av))
+  
+  return(var1+var2+var3+var4+(pr1)+pr2)
+  
+  
+}
+
+simpost2 <- function(u,v,n1,sim=1000,burn=1000,xi0=xi0,r0=r0) {
+
+  i <- 0; stp <- sim*2+burn
+  jj<-0
+  sims <- matrix(0,stp,2)
+  alp1 <- seq(0.01,10,0.01)
+  r1 <- seq(0.01,10,0.01)
+  
+  while (i < stp) {
+    i<-i+1
+    lpost <- sapply(alp1,function(alpcurrent) {logpost2(c(alpcurrent,xi0,r0),u,v,n1)})
+    #lpost <- logpost(alp1,u,v)
+    valid <- is.finite(lpost)
+    valid.alp1 <- alp1[valid]; valid.lpost <- lpost[valid]
+    falp<-exp(valid.lpost-max(valid.lpost))
+    #falp<-exp(lpost-max(lpost))
+    sims[i,1]<-sample(valid.alp1,1,T,falp)
+    #sims[i,1]<-sample(eta1,1,T,feta)
+    alp0<-sims[i,1]
+    
+    lpost <- sapply(r1,function(rhocurrent) {logpost2(c(alp0,xi0,rhocurrent),u,v,n1)})
+    #lpost <- logpost(alp1,u,v)
+    valid <- is.finite(lpost)
+    valid.r1 <- r1[valid]; valid.lpost <- lpost[valid]
+    fr<-exp(valid.lpost-max(valid.lpost))
+    #falp<-exp(lpost-max(lpost))
+    sims[i,2]<-sample(valid.r1,1,T,fr)
+    #sims[i,1]<-sample(eta1,1,T,feta)
+    r0<-sims[i,2]
+    
+  }
+  sims <- sims[-burn:-1,] # Throw away burn in simulations
+  #sims <- sims[(1:nsim)*2,] # Discard every second simulation to reduce dependence
+  #  cat('\n Acceptance rate: ',i/jj,'\n')
+  return(sims)
+}
+
+# percentile function by Van Tonder 2024
+#stats
+my_percentile_func <- function(x , prob = 0.9){
+  x_sorted <- sort(x)
+  n <- length(x)
+  pos <- prob * n
+  ind_lower <- floor(pos)
+  ind_upper <- ceiling(pos)
+  u <- c()
+  for(i in 1:length(prob)){
+    pos.tmp <- pos[i]
+    ind_lo <- ind_lower[i]
+    ind_up <- ind_upper[i]
+    if(ind_lo == ind_up){
+      u[i] <- x_sorted[ind_lo]
+    }else{
+      w1 <- ind_up - pos.tmp
+      w2 <- pos.tmp - ind_lo
+      u[i] <- w1 * x_sorted[ind_lo] + w2 * x_sorted[ind_up]
+    }
+  }
+  return(u)
+}
+```
+
+##data input and output setup
+```{r}
+#data Processing
+mydata = read.csv("Monthy_total.csv",header = T,sep = ";")
+#mydata = (subset(mydata,mydata$Month>= "1999-01")) 
+#mydata2 = mydata[,c(3:6)]
+#############
+colist = CombPairs(c("Freestate","EasternCape","Gauteng","KZN" ,"Limpopo","Mpumalanga", "NorthernCap","NorthWest", "WesternCape"))
+colist = (subset(colist,colist$X1 == "Freestate" | colist$X2 == "Freestate"))
+qq = sapply(colist,as.list)
+#n_scenarios <- nrow(colist)
+#colist$Scenario <- seq_len(n_scenarios)
+
+
+base_scenarios= cbind(
+  expand.grid(Province = c("EasternCape","Gauteng","KZN" ,"Limpopo","Mpumalanga", "NorthernCap","NorthWest", "WesternCape"),
+              Eta =0,joint_p= 0,u=0,u1=0,u2=0,ciL_Alp = 0 ,Alp = 0 ,ciU_Alp = 0 ,ciL_Rho = 0
+              ,Rho =0
+              ,ciU_Rho = 0
+              ,test_stat = 0
+              ,p_val = 0,prob_thresh1 =0
+              ,gamma1 = 0
+              ,gamma1se = 0
+              ,sigma1 = 0 ,prob_thresh2 =0
+              ,sigma1se = 0
+              ,gamma2 = 0
+              ,gamma2se = 0
+              ,sigma2 = 0 
+              ,sigma2se = 0))
+
+nsim<-length(base_scenarios[,1])
+
+n<-length(mydata[,1])
+
+
+TP<-A2<-Np<-A3<-lam<-tt<-TSE<- XiEst <- Post_pred <- eta0 <- Alpest<-RhoEst<- XiEst<-matrix(0,nsim,1)
+Hill_est <- eta <- UL <- LL <- Pr1<- Pr2<- Pr<- Pr3<- Pr4<- matrix(0,nsim,n-1)
+
+colorlist = list("orange","purple","darkblue","dodgerblue1","seagreen")
+
+# scatter plots set up
+scatter_fun = function(x, y) {
+  ggplot(mydata) + geom_point(aes(x = .data[[!!x]], y = .data[[!!y]], colour = ( Freestate > !!u1 & .data[[!!x]] > !!u2))) +
+    theme(plot.title = element_text(color="Black", size=14, face="bold.italic", hjust = 0.5),axis.title.x = element_text(size=20),axis.title.y = element_text(size=20)  )+
+    geom_vline(aes_(xintercept = base_scenarios$u2[[i]])) + geom_hline(aes_(yintercept = base_scenarios$u1[[i]])) +
+    guides(fill="none") +theme(legend.position="none") + theme(axis.title.x = element_text(size = 14, face = "bold"),axis.title.y = element_text(size = 16, face = "bold")) + 
+    theme(axis.text.x = element_text(size = 14, face = "bold"),axis.text.y = element_text(size = 14, face = "bold")) + theme(
+      panel.background = element_rect(fill = "white",
+                                      colour = "black",
+                                      size = 0.5, linetype = "solid"),
+      panel.grid.major = element_line(size = 0.5, linetype = 'solid',
+                                      colour = "lightgrey"), 
+      panel.grid.minor = element_line(size = 0.25, linetype = 'solid',
+                                      colour = "lightgrey"))
+}
+
+#alpha and rho Histograms
+hist_fun = function(XX,est_XX, typeLow,typeHigh) {
+  ggplot(as.data.frame(PostSim2), aes(x=!!XX, y = after_stat(density)))+
+    geom_histogram(color="darkblue", fill="dodgerblue1",bins = 100, binwidth = 0.2) + geom_vline(aes(xintercept=mean(!!XX)),color="red", linetype="dashed", size=1.2) +
+    geom_vline(aes(xintercept=typeLow),color="green", linetype="dashed", size=1)+
+    geom_vline(aes(xintercept=typeHigh),color="green", linetype="dashed", size=1)+
+    xlab(substitute(paste(hat(est_XX)))) + theme(axis.title.x = element_text(size = 14),axis.title.y = element_text(size = 14)) + 
+    theme(axis.text.x = element_text(size = 12),axis.text.y = element_text(size = 12)) + theme_bw()
+}
+
+#eta plot
+Eta_fun = function(DD,UL,LL,HL,etta) {
+  ggplot() +  geom_line(data = (as.data.frame(!!DD)), aes(x= 1:length(!!DD), y =!!DD), color = "black") + xlim(0,150) +ylim(0,1.5) +
+    geom_line(data = (as.data.frame(!!LL)), aes(x= 1:length(!!LL), y = !!LL), color = "brown", linetype = "dashed", size=1) +
+    geom_line(data = (as.data.frame(!!UL)), aes(x= 1:length(!!UL), y = !!UL), color = "brown", linetype = "dashed", size=1) + 
+    geom_line(data = (as.data.frame(!!HL)), aes(x= 1:length(!!HL), y = !!HL), color = "blue", linetype = "twodash", size=1)  +
+    geom_hline(aes(yintercept=!!etta ),color="red", linetype="dashed", size=1) +xlab("k") + ylab(substitute(paste(hat(eta)))) + 
+    theme(axis.title.x = element_text(size = 14),axis.title.y = element_text(size = 14)) + 
+    theme(axis.text.x = element_text(size = 14),axis.text.y = element_text(size = 14)) + theme(
+      panel.background = element_rect(fill = "white",
+                                      colour = "black",
+                                      size = 0.5, linetype = "solid"),
+      panel.grid.major = element_line(size = 0.5, linetype = 'solid',
+                                      colour = "lightgrey"), 
+      panel.grid.minor = element_line(size = 0.25, linetype = 'solid',
+                                      colour = "lightgrey"))
+  
+}
+
+#probability plots
+prob_fun = function(XX,qq,mn,mx) {
+  ggplot(as.data.frame(as.data.frame(!!XX)), aes(x=1:length(!!XX), y = !!XX))+
+    geom_point(size=2) + 
+    ylab(substitute(paste(qq))) +xlab("k") + xlim(0,150) +ylim(mn-0.1,mx+0.1) + theme(axis.title.x = element_text(size = 14),axis.title.y = element_text(size = 14)) + 
+    theme(axis.text.x = element_text(size = 14),axis.text.y = element_text(size = 14)) + theme(
+      panel.background = element_rect(fill = "white",
+                                      colour = "black",
+                                      size = 0.5, linetype = "solid"),
+      panel.grid.major = element_line(size = 0.5, linetype = 'solid',
+                                      colour = "lightgrey"), 
+      panel.grid.minor = element_line(size = 0.25, linetype = 'solid',
+                                      colour = "lightgrey")) 
+  
+}
+
+#chi plots
+chi_fun = function (Cdat,CLL,CUL,qnt,est_yy,colr) {
+  ggplot() +  geom_line(data = (as.data.frame(!!Cdat)), aes(x= !!qnt, y =!!Cdat), color = "black",size=1) + xlim(0.25,0.96) +ylim(-0.5,1) +
+    geom_line(data = (as.data.frame(!!CLL)), aes(x= !!qnt, y = !!CLL), color = colr, linetype = "dashed",,size =1) +
+    geom_line(data = (as.data.frame(!!CUL)), aes(x= !!qnt, y = !!CUL), color = colr, linetype = "dashed",size =1) + 
+    geom_hline(aes(yintercept=1 ),color="grey", linetype="dashed", size=1) + 
+    geom_hline(aes(yintercept=0),color="grey", linetype="dashed", size=1) + 
+    xlab("u") + ylab(substitute(paste(hat(est_yy)))) + theme(axis.title.x = element_text(size = 14, face = "bold"),axis.title.y = element_text(size = 16, face = "bold")) + 
+    theme(axis.text.x = element_text(size = 14, face = "bold"),axis.text.y = element_text(size = 14, face = "bold")) + theme(
+      panel.background = element_rect(fill = "white",
+                                      colour = "black",
+                                      size = 0.5, linetype = "solid"),
+      panel.grid.major = element_line(size = 0.5, linetype = 'solid',
+                                      colour = "lightgrey"), 
+      panel.grid.minor = element_line(size = 0.25, linetype = 'solid',
+                                      colour = "lightgrey"))
+  
+}
+
+#LIST FOR GRAPHS
+
+scatter_list <- list()
+hist_list_alpha <- list()
+hist_list_rho <- list()
+Eta_list <-list()
+chi_list <- list()
+chibar_list <- list()
+prob_list1 <- list()
+prob_list12 <- list()
+prob_listpr <- list()
+```
+
+##running model 
+```{r}
+system.time({
+  for (i in 1:(nsim)){
+    cat(i,' ')
+
+    X <- cbind(mydata[[qq[[i]]]], mydata[[qq[[nsim+i]]]])
+    X1<-X[,1]
+    X2<-X[,2]
+    n<-length(X1)
+    
+    rx1 <- rank(X1)
+    rx2 <- rank(X2)
+    
+    Y<-matrix(c(rx1,rx2),n,2)
+    
+    Y1<-1/(-log(Y[,1]/(n+1)))
+    Y2<-1/(-log(Y[,2]/(n+1)))
+    
+    #Trans <- 1/(1-Y/(n+1)) #Pareto transformation 
+    Trans <- 1/(-log(Y/(n+1))) #Frechet transformation
+    
+    NY<-apply(Trans,1,min)
+    
+    SY<-sort(NY)
+    
+    # thresholds
+    if(i==1){
+      tt[i,]=n*(1-0.06)
+          }else if(i==2){
+            tt[i,]=n*(1-0.05)
+                }else if(i==3){
+                  tt[i,]=n*(1-0.12)
+                      }else if(i==4){
+                        tt[i,]=n*(1-0.06)
+                            }else if(i==5){
+                              tt[i,]=n*(1-0.09)
+                                  }else if(i==6){
+                                    tt[i,]=n*(1-0.08)
+                                        }else if(i==7){
+                                          tt[i,]=n*(1-0.1)
+                                              }else if(i==8){
+                                                tt[i,]=n*(1-0.07)
+    }
+    TT<-SY[tt[i,]]
+    
+    u =base_scenarios$u[[i]] <- my_percentile_func(x = NY, prob = tt[i,]/372)
+    k1 <- round(n * (1 - exp(-1/base_scenarios$u[[i]]))) # k1 = k2
+    u1 = base_scenarios$u1[[i]] <- sort(X[,1])[n-k1]
+    u2 = base_scenarios$u2[[i]] <- sort(X[,2])[n-k1]
+    YY = (subset(X, X[,1] > base_scenarios$u1[[i]] & X[,2] > base_scenarios$u2[[i]]))
+    
+    #After finding the threshold estimate eta as the mean of the IG
+    XX<-SY[SY>TT]/TT
+    nn1<-length(XX)
+    Xi<-sum(log(XX))/(nn1-1)
+    
+    newpos<-which(NY>TT)
+    
+    newTrans<-Trans[newpos,]
+    #for (j in 1:(np)){
+    
+    
+    newx<-newTrans[,1]/TT
+    newy<-newTrans[,2]/TT
+    
+    n1<-length(newx)
+    lam0<-1#n1/n
+    
+    th<-1#TT
+    XiEst[i] <- xi0<-Xi
+    r0<-0.5
+    # 
+    PostSim2 <- simpost2(newx,newy,n1,xi0=xi0,r0=r0,sim=10000)
+    Estimate2 <- colMeans(PostSim2)
+    Alpest[i,]<-Estimate2[1]
+    RhoEst[i,]<-Estimate2[2]
+    #XiEst[i,]<-Estimate2[3]
+    
+    #eta and xprobablity graphs loop
+    for (k in (1):(n-1)){
+      #for (k in (40):(40)){
+      # cat(k,' ')
+      t<-SY[n-k]
+      nx<-SY[SY>t]/t
+      n1<-length(nx)
+      b<-0#3.6
+      a<-0#8.25
+      eta[i,k]<-(sum(log(nx))+b)/(n1+a-1)  
+      CI<-qchisq(c(.025,.975),df=2*(n1+a))#, lower.tail=TRUE)
+      LL[i,k]<-2*(sum(log(nx))+b)/CI[2]
+      UL[i,k]<-2*(sum(log(nx))+b)/CI[1]
+      
+      Pr1[i,k]<-pinvgamma(1,shape=n1+a,sum(log(nx))+b)#,lower=FALSE)
+      Pr2[i,k]<-pinvgamma(0.5,shape=n1+a,sum(log(nx))+b)
+      Pr3[i,k]<-pinvgamma(0.6,shape=n1,sum(log(nx)))
+      Pr4[i,k]<-pinvgamma(0.4,shape=n1,sum(log(nx)))
+      
+      
+    }
+    
+    prob1 = as.numeric(Pr1[i,])
+    prob2 = as.numeric(Pr2[i,])
+    prob12 = prob1-prob2
+    
+    prob3 = as.numeric(Pr3[i,])
+    prob4 = as.numeric(Pr4[i,])
+    Pr= prob3-prob4
+    
+    
+    prob_list1[[qq[[nsim+i]]]] <-  prob_fun(Pr1[i,],"P("~eta~"< 1)",min(Pr1[i,c(1:150)]),max(Pr1[i,c(1:150)]))
+    prob_list12[[qq[[nsim+i]]]] <-  prob_fun(prob12,"P(0.5 <"~eta~"1)",min(prob12[(1:150)]),max(prob12[c(1:150)]))
+    prob_listpr[[qq[[nsim+i]]]] <-  prob_fun(Pr,"P(0.4<"~eta~"< 0.6)",min(Pr[c(1:150)]),max(Pr[c(1:150)]))
+    
+    
+    # estimating eta with standard error
+    thresh <- base_scenarios$u[[i]]
+    m1 <- fpot(NY, thresh = thresh)
+
+    # log-ratio test
+    l1 <- logLik(m1)[1]
+    m0 <- fpot(NY, thresh = thresh, shape = 1)
+    l0 <- logLik(m0)[1] 
+    l0;l1
+    ## test statistic
+    base_scenarios$test_stat[[i]] <- -2 * (l0 - l1)
+    base_scenarios$test_stat[[i]]
+    ## critical value
+    crit_val = qnorm((1+0.95)/2)^2
+    crit_val
+    # p-value
+    base_scenarios$p_val[[i]] = 2*(1-pnorm(sqrt(base_scenarios$test_stat[[i]])))
+    
+    
+    #Marginal Estimates
+   gpdmod1 = gpd.fit(mydata[[qq[[i]]]],threshold = u1)
+   gpdmod2 = gpd.fit(mydata[[qq[[nsim+i]]]],threshold = u2)
+   
+   #variable 1
+   base_scenarios$gamma1[[i]] = gpdmod1$mle[2]
+   base_scenarios$gamma1se[[i]] = gpdmod1$se[2]
+   
+   base_scenarios$sigma1[[i]] = gpdmod1$mle[1]
+   base_scenarios$sigma1se[[i]] = gpdmod1$se[1]
+   base_scenarios$prob_thresh1[[i]] = (1-gpdmod1$rate)
+   
+   #variable 2
+   base_scenarios$gamma2[[i]] = gpdmod2$mle[2]
+   base_scenarios$gamma2se[[i]] = gpdmod2$se[2]
+   
+   base_scenarios$sigma2[[i]] = gpdmod2$mle[1]
+   base_scenarios$sigma2se[[i]] = gpdmod2$se[1]
+   base_scenarios$prob_thresh2[[i]] = (1-gpdmod2$rate)
+    # Hihgest density interval
+    base_scenarios$Eta[[i]] = Xi
+    base_scenarios$Alp[[i]]<-Estimate2[1]
+    base_scenarios$Rho[[i]]<-Estimate2[2]
+    
+    ci_Alp <- hdi(PostSim2[,1],ci=0.95)
+    ci_Rho <- hdi(PostSim2[,2],ci=0.95)
+    
+    base_scenarios$ciL_Alp[[i]] = ci_Alp$CI_low
+    base_scenarios$ciU_Alp[[i]] = ci_Alp$CI_high
+    
+    base_scenarios$ciL_Rho[[i]] = ci_Rho$CI_low
+    base_scenarios$ciU_Rho[[i]] = ci_Rho$CI_high
+    
+    #Scatter and Histogram plot
+    scatter_list[[qq[[nsim+i]]]]= scatter_fun(x = qq[[nsim+i]], y = "Freestate")
+    hist_list_alpha[[qq[[nsim+i]]]]= hist_fun(PostSim2[,1],alpha,typeLow = base_scenarios$ciL_Alp[[i]],typeHigh = base_scenarios$ciU_Alp[[i]])
+    hist_list_rho[[qq[[nsim+i]]]]= hist_fun(PostSim2[,2],rho,typeLow = base_scenarios$ciL_Rho[[i]],typeHigh = base_scenarios$ciU_Rho[[i]])
+    #Eta_list[[qq[[nsim+i]]]] =
+    
+    ww = Hill(NY)
+    Hill_est[i,] = ww$gamma
+      plot_eta = as.numeric(eta[i,])
+      plot_LL = as.numeric(LL[i,])
+      plot_UL = as.numeric(UL[i,])
+      plot_hill = as.numeric(Hill_est[i,])
+      
+    Eta_list[[qq[[nsim+i]]]] = Eta_fun(DD=plot_eta, LL=plot_LL, UL=plot_UL, HL=plot_hill,etta = base_scenarios$Eta[[i]])
+      
+     # chi(u) vs u
+    if ( i == nsim) {
+      chp = chi(data = X, nq = 150, qlim = c(0.1,0.93))
+      chpb = chi(data = X, nq = 150, qlim = c(0.1,0.93))
+    } else {
+      chp = chi(data = X, nq = 150, qlim = c(0.1,0.962))
+      chpb = chi(data = X, nq = 150, qlim = c(0.1,0.962)) 
+    }
+
+    chi_est = chp$chi[,2]
+    Chi_LL = chp$chi[,1]
+    Chi_UL = chp$chi[,3]
+    qntl = chp$quantile
+    chi_bar = chpb$chibar[,2]
+    Chi_barLL = chpb$chibar[,1]
+    Chi_barUL = chpb$chibar[,3]
+    
+    
+    chi_list[[qq[[nsim+i]]]] <- chi_fun(Cdat = chi_est,CUL = Chi_UL,CLL = Chi_LL,qnt = qntl,est_yy = chi,colr = colorlist[[1]])
+    chibar_list[[qq[[nsim+i]]]] <- chi_fun(Cdat = chi_bar,CUL = Chi_barUL,CLL = Chi_barLL,qnt = qntl,est_yy = bar(chi),colr = colorlist[[2]])
+    
+    Xp<-40
+    Yp<-3
+    
+    
+    base_scenarios$lam[i] = 1-(tt[i]/n)
+    A3[i] <-((Xp*RhoEst[i])^(-1/Alpest[i]))+((Yp/RhoEst[i])^(-1/Alpest[i]))
+    A2[i] <-((RhoEst[i]*Xp)^(-1/XiEst[i])) + ((Yp/RhoEst[i])^(-1/XiEst[i]))
+    
+    Np[i] <- (RhoEst[i]^(-1/XiEst[i])) + (RhoEst[i]^(1/XiEst[i])) - (((RhoEst[i]^(-1/Alpest[i])) + (RhoEst[i]^(1/Alpest[i])))^(Alpest[i]/XiEst[i]))
+    
+    TP[i] <- base_scenarios$lam[i]*base_scenarios$u[i]^(1/XiEst[i])*(Np[i]^-1)*(A2[i]-(A3[i])^(Alpest[i]/XiEst[i]))
+    base_scenarios$joint_p[i] = TP[i]
+    
+  ## Posterior Predictive 
+  nn<-length(PostSim2[,1])  
+  XiVec<-matrix(c(xi0),nn,1)
+  Est<-matrix(c(PostSim2[,1],PostSim2[,2],XiVec),nn,3)
+  #lam<-0.05
+  #u<-9.97#TT.
+  
+  base_scenarios$lam[[i]] <- lam[i]<- 1-tt[i,]/n
+  u<- base_scenarios$u[[i]]#TT
+  
+  #xstar<-seq(u,max(X1)+10,length=n)
+  #ystar<-seq(u,max(X2)+10,length=n)
+  xstar<-seq(min(newx),max(newx)+10,length=n)
+  ystar<-seq(min(newy),max(newy)+10,length=n)
+  xy <- expand.grid(X_new = xstar, Y_new = ystar)
+  NN<-length(xstar)
+  rows_xy <- seq_len(nrow(xy)) 
+  nn<-length(PostSim2[,1])
+  pred_rows <- seq_len(nn) |> sapply(\(j) {
+    f<- sapply(1:NN, \(w){
+      A1<-(((Est[j,2]*xstar[w])^(-1/Est[j,1]))+((ystar/Est[j,2])^(-1/Est[j,1])))^((Est[j,1]/Est[j,3])-2)
+      A2<-(xstar[w]*ystar)^(-(1+(1/Est[j,1])))
+      A3<-(Est[j,2]^(-1/Est[j,1]))+(Est[j,2]^(1/Est[j,1]))
+      Np<- (Est[j,2]^(-1/Est[j,3])) + (Est[j,2]^(1/Est[j,3])) - ((A3)^(Est[j,1]/Est[j,3]))
+      (lam[i]*(u^(1/Est[j,3]))*(Est[j,3]-Est[j,1])/((Est[j,1]*Np)*(Est[j,3])^2))*A1*A2
+    }) |> c()
+    sample(rows_xy, 1, TRUE, f)
+  })
+  
+  pred_xy <- xy[pred_rows,]
+  pred_xy |> head()
+  pred_xy |> summary()
+  
+  base_scenarios$post_pred[[i]] <- Post_pred[i] <- mean(pred_xy$X_new > 40 & pred_xy$Y_new > 3) #Calculate a joint tailprobability from the posterio predictive
+  
+  
+}
+})
+```
+
+##log testing
+```{r}
+## By J Van Tonder 2024
+for (i in 1:(nsim)){
+
+dat = cbind(mydata[[qq[[i]]]], mydata[[qq[[nsim+i]]]])
+
+u =base_scenarios$u[[i]]
+u1 = base_scenarios$u1[[i]]
+u2 = base_scenarios$u2[[i]]
+
+#Marginal Estimates
+gpdmod1 = gpd.fit(mydata[[qq[[i]]]],threshold = u1)
+gpdmod2 = gpd.fit(mydata[[qq[[nsim+i]]]],threshold = u2)
+
+#variable 1
+base_scenarios$gamma1[[i]] = gpdmod1$mle[2]
+base_scenarios$gamma1se[[i]] = gpdmod1$se[2]
+
+base_scenarios$sigma1[[i]] = gpdmod1$mle[1]
+base_scenarios$sigma1se[[i]] = gpdmod1$se[1]
+base_scenarios$prob_thresh1[[i]] = (1-gpdmod1$rate)
+
+#variable 2
+base_scenarios$gamma2[[i]] = gpdmod2$mle[2]
+base_scenarios$gamma2se[[i]] = gpdmod2$se[2]
+
+base_scenarios$sigma2[[i]] = gpdmod2$mle[1]
+base_scenarios$sigma2se[[i]] = gpdmod2$se[1]
+base_scenarios$prob_thresh2[[i]] = (1-gpdmod2$rate)
+
+pars.ct <- c("sigma1" =base_scenarios$sigma1[[i]],"gamma1" = base_scenarios$gamma1[[i]],"sigma2" =base_scenarios$sigma2[[i]],"gamma1" = base_scenarios$gamma2[[i]],
+                   "Eta" =  base_scenarios$Eta[[i]],"alpha" = base_scenarios$Alp[[i]],"rho" = base_scenarios$Rho[[i]])
+
+pars.ct_H0 <- c("sigma1" =base_scenarios$sigma1[[i]],"gamma1" = base_scenarios$gamma1[[i]],"sigma2" =base_scenarios$sigma2[[i]],"gamma1" = base_scenarios$gamma2[[i]],
+             "Eta" = 1,"alpha" = base_scenarios$Alp[[i]],"rho" = base_scenarios$Rho[[i]])
+
+
+#pars.ct <- optim.pars.ct
+round(pars.ct,4)
+##Optimization function 
+##################
+
+# F(x)
+F.marg <- function(x, u.marg, lambda, sigma, gamma){
+  aa <- 1 - lambda * (max(1 + gamma * (x - u.marg)/sigma,0)) ^ (-1/gamma)
+  if(aa == 1) aa = 0.9999999
+  return(aa)
+}
+
+# f(x)
+f.marg <- function(x, u.marg, lambda, sigma, gamma){
+  aa <- lambda / sigma * (max(1 + gamma * (x - u.marg)/sigma,0)) ^ (-(1/gamma) - 1)
+  if(aa == 0) aa = 0.0000001
+  return(lambda / sigma * (max(1 + gamma * (x - u.marg)/sigma,0)) ^ (-(1/gamma) - 1))
+}
+
+# Fbar.ST(s,t)
+Fbar.ST <- function(s, t, eta, alpha, rho){
+  N.rho <- rho ^ (-1/eta) + rho ^ (1/eta) - (rho ^ (-1/alpha) + rho ^ (1/alpha)) ^ (alpha/eta)
+  term1 <- (rho * s) ^ (-1/eta)
+  term2 <- (t/rho) ^ (-1/eta)
+  term3 <- ((rho * s) ^ (-1/alpha) + (t/rho) ^ (-1/alpha)) ^ (alpha/eta)
+  aa <- term1 + term2 - term3
+  return((N.rho ^ (-1)) * aa)
+}
+
+# Fbar.XY(x,y)
+Fbar.XY <- function(arg1, arg2, u.joint, u.1, u.2, lambda.joint, lambda.x, sigma.x, gamma.x, lambda.y, sigma.y, gamma.y, eta.hat, alpha.hat, rho.hat){
+  arg.a <- -1/(u.joint * log(F.marg(x = arg1, 
+                                    u.marg = u.1, 
+                                    lambda = lambda.x, 
+                                    sigma = sigma.x, 
+                                    gamma = gamma.x)))
+  
+  arg.b <- -1/(u.joint * log(F.marg(x = arg2, 
+                                    u.marg = u.2, 
+                                    lambda = lambda.y, 
+                                    sigma = sigma.y, 
+                                    gamma = gamma.y)))
+  
+  prob <- lambda.joint * Fbar.ST(s = arg.a, 
+                                 t = arg.b, 
+                                 eta = eta.hat, 
+                                 alpha = alpha.hat, 
+                                 rho = rho.hat)
+  return(prob)
+}
+# derivative of Fbar w.r.t. x
+deriv.x.Fbar <- function(x, y, u, u1, u2, lambda, lambda1, lambda2, sigma1, gamma1, sigma2, gamma2, eta, alpha, rho){
+  F1x <- F.marg(x, u1, lambda1, sigma1, gamma1)
+  F2y <- F.marg(y, u2, lambda2, sigma2, gamma2)
+  f1x <- f.marg(x, u1, lambda1, sigma1, gamma1)
+  
+  s <- -(1/(u * log(F1x)))
+  t <- -(1/(u * log(F2y)))
+  h1 <- rho * s
+  h2 <- t/rho
+  ds.dx <- f1x / (u * (log(F1x))^2 * F1x)
+  N.rho <- rho^(-1/eta) + rho^(1/eta) - (rho^(-1/alpha) + rho^(1/alpha))^(alpha/eta)
+  cc <- (h1^(-1/alpha) + h2^(-1/alpha))
+  
+  # outside block brackets
+  aa <- - (lambda * N.rho ^(-1) * h1 ^ (-1/eta-1) * ds.dx * rho) / eta
+  
+  # inside block brackets
+  b1 <- cc^(alpha/eta - 1)
+  b2 <- h1 ^ (1/eta - 1/alpha)
+  bb <- 1 - b1 * b2
+  
+  return(aa * bb)
+}
+
+# derivative of Fbar w.r.t. y
+deriv.y.Fbar <- function(x, y, u, u1, u2, lambda, lambda1, lambda2, sigma1, gamma1, sigma2, gamma2, eta, alpha, rho){
+  F1x <- F.marg(x, u1, lambda1, sigma1, gamma1)
+  F2y <- F.marg(y, u2, lambda2, sigma2, gamma2)
+  f2y <- f.marg(y, u2, lambda2, sigma2, gamma2)
+  s <- -(1/(u * log(F1x)))
+  t <- -(1/(u * log(F2y)))
+  h1 <- rho * s
+  h2 <- t/rho
+  dt.dy <- f2y / (u * (log(F2y))^2 * F2y)
+  N.rho <- rho^(-1/eta) + rho^(1/eta) - (rho^(-1/alpha) + rho^(1/alpha))^(alpha/eta)
+  cc <- (h1^(-1/alpha) + h2^(-1/alpha))
+  
+  # outside block brackets
+  aa <- - (lambda * N.rho^(-1) * h2 ^ (-1/eta-1) * dt.dy * (1/rho))/eta
+  
+  # inside block brackets
+  b1 <- cc^(alpha/eta - 1)
+  b2 <- h2 ^ (1/eta - 1/alpha)
+  bb <- 1 - b1 * b2
+  
+  return(aa * bb)
+}
+
+# derivative of Fbar w.r.t. x and y
+deriv.xy.Fbar <- function(x, y, u, u1, u2, lambda, lambda1, lambda2, sigma1, gamma1, sigma2, gamma2, eta, alpha, rho){
+  F1x <- F.marg(x, u1, lambda1, sigma1, gamma1)
+  F2y <- F.marg(y, u2, lambda2, sigma2, gamma2)
+  f1x <- f.marg(x, u1, lambda1, sigma1, gamma1)
+  f2y <- f.marg(y, u2, lambda2, sigma2, gamma2)
+  s <- -(1/(u * log(F1x)))
+  t <- -(1/(u * log(F2y))) 
+  h1 <- rho * s
+  h2 <- t/rho
+  ds.dx <- f1x / (u * (log(F1x))^2 * F1x)
+  dt.dy <- f2y / (u * (log(F2y))^2 * F2y)
+  N.rho <- rho^(-1/eta) + rho^(1/eta) - (rho^(-1/alpha) + rho^(1/alpha))^(alpha/eta)
+  cc <- (h1^(-1/alpha) + h2^(-1/alpha))
+  
+  value <- - lambda * (N.rho^(-1)) * (1/eta) * (alpha/eta - 1) * (1/alpha) * dt.dy * ds.dx * (h2^(-1/alpha - 1)) * (cc^(alpha/eta - 2)) * (h1^(-1/alpha - 1))
+  
+  return(value)
+}
+
+
+#################
+# negative log-likelihood function
+negloglik_original_data <- function(par, dat, u1, u2, u){
+  
+  sigma1 <- par[1]
+  gamma1 <- par[2]
+  sigma2 <- par[3]
+  gamma2 <- par[4]
+  eta <- par[5]
+  alpha <- par[6]
+  rho <- par[7]
+  
+  if(sigma1 < 0 | sigma2 < 0 | eta < 0 | eta > 1 | rho < 0){
+    negloglik <- 100000
+  } else {
+    n <- nrow(dat)
+    lambda <- sum(dat[,1] > u1 & dat[,2] > u2)/n
+    lambda1 <- sum(dat[,1] > u1)/n
+    lambda2 <- sum(dat[,2] > u2)/n
+    
+    N_rho <- rho^(-1/eta) + rho^(1/eta) - (rho^(-1/alpha) + rho^(1/alpha))^(alpha/eta)
+    
+    L <- c()
+    for(i in 1:n){
+      xi <- dat[i,1]
+      yi <- dat[i,2]
+      
+      # L00
+      if(xi <= u1 & yi <= u2){            
+        l <- F.marg(u1, u1, lambda1, sigma1, gamma1) + F.marg(u2, u2, lambda2, sigma2, gamma2) - 1 + Fbar.XY(u1, u2, u, u1, u2, lambda, lambda1, sigma1, gamma1, lambda2, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) print("cond1: na")
+        if(l<=0){
+          print('Condition 1')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+        
+        # L10
+      } else if(xi > u1 & yi <= u2){ 
+        l = f.marg(xi, u1, lambda1, sigma1, gamma1) + 
+          deriv.x.Fbar(xi, u2, u, u1, u2, lambda, lambda1, lambda2, 
+                       sigma1, gamma1, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) {
+          print("condition2: na")
+        }
+        if(l<=0){
+          print('Condition 2')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+        
+        # L01
+      } else if(xi <= u1 & yi > u2){ 
+        l = f.marg(yi, u2, lambda2, sigma2, gamma2) + 
+          deriv.y.Fbar(u1, yi, u, u1, u2, lambda, lambda1, lambda2,
+                       sigma1, gamma1, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) print("cond3: na")
+        if(l<=0){
+          print('Condition 3')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+        
+      } else{
+        l <- deriv.xy.Fbar(xi, yi, u, u1, u2, lambda, lambda1, lambda2,
+                           sigma1, gamma1, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) print("condition 4: na")
+        if(l<=0){
+          print('Condition 4')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+      }
+    } 
+    any_lt0 = any(L<=0)
+    if(any_lt0){
+      print('Still NaN')
+      idx = which(L<=0)
+      print(L[idx])
+      L[idx] = 1e-08
+    }
+    loglik_vec <- log(L + 1e-08)
+    loglik <- sum(loglik_vec)
+    negloglik <- -1 * loglik
+  }
+  return(negloglik)
+}
+
+############
+# negative log-likelihood under the null hypothesis H0
+negloglik_original_data_h0 <- function(par, dat, u1, u2, u){
+  
+  sigma1 <- par[1]
+  gamma1 <- par[2]
+  sigma2 <- par[3]
+  gamma2 <- par[4]
+  eta <- 1
+  alpha <- par[5]
+  rho <- par[6]
+  
+  if(sigma1 < 0 | sigma2 < 0 | eta < 0 | eta > 1 | rho < 0){
+    negloglik <- 100000
+  } else {
+    n <- nrow(dat)
+    lambda <- sum(dat[,1] > u1 & dat[,2] > u2)/n
+    lambda1 <- sum(dat[,1] > u1)/n
+    lambda2 <- sum(dat[,2] > u2)/n
+    
+    N_rho <- rho^(-1/eta) + rho^(1/eta) - (rho^(-1/alpha) + rho^(1/alpha))^(alpha/eta)
+    
+    L <- c()
+    for(i in 1:n){
+      xi <- dat[i,1]
+      yi <- dat[i,2]
+      
+      # L00
+      if(xi <= u1 & yi <= u2){            
+        l <- F.marg(u1, u1, lambda1, sigma1, gamma1) + F.marg(u2, u2, lambda2, sigma2, gamma2) - 1 + Fbar.XY(u1, u2, u, u1, u2, lambda, lambda1, sigma1, gamma1, lambda2, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) print("cond1: na")
+        if(l<=0| is.nan(l)){
+          print('Condition 1')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+        
+        # L10
+      } else if(xi > u1 & yi <= u2){ 
+        l = f.marg(xi, u1, lambda1, sigma1, gamma1) + 
+          deriv.x.Fbar(xi, u2, u, u1, u2, lambda, lambda1, lambda2, 
+                       sigma1, gamma1, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) {
+          print("condition2: na")
+        }
+        if(l<=0| is.nan(l)){
+          print('Condition 2')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+        
+        # L01
+      } else if(xi <= u1 & yi > u2){ 
+        l = f.marg(yi, u2, lambda2, sigma2, gamma2) + 
+          deriv.y.Fbar(u1, yi, u, u1, u2, lambda, lambda1, lambda2,
+                       sigma1, gamma1, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) print("cond3: na")
+        if(l<=0| is.nan(l)){
+          print('Condition 3')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+        
+      } else{
+        # if(i == 398) print(c(sigma1, gamma1, sigma2, gamma2, eta, alpha, rho))
+        l <- deriv.xy.Fbar(xi, yi, u, u1, u2, lambda, lambda1, lambda2,
+                           sigma1, gamma1, sigma2, gamma2, eta, alpha, rho)
+        if(is.na(l)) print("condition 4: na")
+        if(l<=0| is.nan(l)){
+          print('Condition 4')
+          print(l)
+          l = 1e-08
+        }
+        L[i] = l
+      }
+    } 
+    loglik_vec <- log(L + 1e-08)
+    loglik <- sum(loglik_vec)
+    negloglik <- -loglik
+  }
+  return(negloglik)
+}
+################
+
+
+# ML estimates: obtained by minimising the neg. log-lik. (under H0)
+
+# l0
+l0 <- -negloglik_original_data_h0(par = pars.ct_H0[c(1:4,6,7)], dat = dat, u1 = u1, u2 = u2, u = u)
+# l1
+l1 <- -negloglik_original_data(par = pars.ct, dat = dat, u1 = u1, u2 = u2, u = u)
+# test statistic 
+base_scenarios$test_stat_full[i] <- -2 * (l0 - l1)
+
+if (base_scenarios$test_stat_full[i]<0){
+  base_scenarios$test_stat_full[i] = -1*base_scenarios$test_stat_full[i]
+}else base_scenarios$test_stat_full[i]=base_scenarios$test_stat_full[i]
+
+ 
+# critical value
+crit_val = qnorm((1+0.95)/2)^2
+crit_val
+# p-value
+base_scenarios$full_pvalue_test[i] = 2*(1-pnorm(sqrt(base_scenarios$test_stat_full[i])))
+
+}
+```
+
+##writing out results
+```{r}
+for (i in 1:nsim) {
+  
+  temp_sct = scatter_list[[i]]
+  temp_chi= chi_list[[i]]
+  temp_chib = chibar_list[[i]]
+  temp_eta = Eta_list[[i]]
+  temp_half = hist_list_alpha[[i]]
+  temp_hrho = hist_list_rho[[i]]
+  temp_prob1 = prob_list1[[i]]
+  temp_prob12 = prob_list12[[i]]
+  temp_pr = prob_listpr[[i]]
+  
+  #FIGURE LOCATION OUT
+  ggsave(paste0("~/exc/xlsx/other/figures/scatter/scatterp_",qq[[nsim+i]],".eps"), plot = temp_sct)
+  ggsave(paste0("~/exc/xlsx/other/figures/chi/chip_",qq[[nsim+i]],".eps"), plot = temp_chi)
+  ggsave(paste0("~/exc/xlsx/other/figures/chibar/chibarp_",qq[[nsim+i]],".eps"), plot = temp_chib)
+  ggsave(paste0("~/exc/xlsx/other/figures/eta/etap_",qq[[nsim+i]],".eps"), plot = temp_eta)
+  ggsave(paste0("~/exc/xlsx/other/figures/hist_alpha/hist_alphap_",qq[[nsim+i]],".eps"), plot = temp_half)
+  ggsave(paste0("~/exc/xlsx/other/figures/hist_rho/hist_rhop_",qq[[nsim+i]],".eps"), plot = temp_hrho)
+  ggsave(paste0("~/exc/xlsx/other/figures/prob/prob1p_",qq[[nsim+i]],".eps"), plot = temp_prob1)
+  ggsave(paste0("~/exc/xlsx/other/figures/prob/prob12p_",qq[[nsim+i]],".eps"), plot = temp_prob12)
+  ggsave(paste0("~/exc/xlsx/other/figures/prob/prp_",qq[[nsim+i]],".eps"), plot = temp_pr)
+  
+  }
+write.csv(base_scenarios, "C:\\Users\\Nicholas\\Documents\\exc\\xlsx\\base_scenarios90_18Aug_last.csv", row.names=TRUE)
+```

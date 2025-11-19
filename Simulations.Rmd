@@ -1,0 +1,286 @@
+---
+title: "Simulations_RT_model_thesis"
+author: "Nicholas Kwaramba"
+date: "2025-08-28"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+rm(list = ls())
+```
+
+#Packages
+```{r}
+library(evd)
+library(ismev)
+library(ReIns)
+library(VGAM)
+library(MASS)
+library(DescTools)
+library(bayestestR)
+library(ggplot2)
+library(invgamma)
+```
+
+##Loglikelihood function
+```{r}
+set.seed(402)
+logpost2 <- function(theta,u,v,n1,pr1,pr2){
+  
+  alp=theta[1]
+  eta = theta[2]
+  r=theta[3]
+  logprior_alpha<- -alp*1
+  logprior_rho<- -r*1
+
+  log_prior <- logprior_alpha + logprior_rho
+  
+  au <-exp((-1/alp)*log(r*u)) #x variable
+  av<- exp((-1/alp)*log(v/r)) #y variable
+  ra<-(r^(-1/eta))+(r^(1/eta))-((r^(-1/alp))+(r^(1/alp)))^(alp/eta)
+  
+  var1 = n1*log(((eta-alp)/(alp))/(ra))
+  var2 = -(1/alp)*sum(log(u))
+  var3 = -(1/alp)*sum(log(v))
+  var4 = (alp/eta - 2)*sum(log(au+av))
+  
+  log_lik <- var1+var2+var3+var4  
+  
+  return(log_lik + log_prior)
+}
+
+#Gibbs sampling function for rho and alpha
+simpost2 <- function(u,v,n1,sim=1000,burn=2000,xi0=xi0,r0=r0,pr1=pr1, pr2=pr2) {
+  #  nsim=10;burn=1;eviguess=0.5; alpguess = 1; n=100 # comment when done debugging
+  #eta0 <- thetahat
+  
+  i <- 0; stp <- sim*2+burn
+  jj<-0
+  sims <- matrix(0,stp,2)
+  alp1 <- seq(0.01,5,0.01)
+  #S1 <- seq(0.1,1.5,0.01)
+  #S2<-S1[(S1>eta0-0.1)&(S1<eta0+0.1)]
+  
+  #alp1 <- setdiff(S1,S2)
+  
+  #xi1 <- seq(0.01,1.5,0.01)
+  r1 <- seq(0.01,20,0.01)
+  while (i < stp) {
+    i<-i+1
+    lpost <- sapply(alp1,function(alpcurrent) {logpost2(c(alpcurrent,xi0,r0),u,v,n1,pr1=pr1, pr2=pr2)})
+    #lpost <- logpost(alp1,u,v)
+    valid <- is.finite(lpost)
+    valid.alp1 <- alp1[valid]; valid.lpost <- lpost[valid]
+    falp<-exp(valid.lpost-max(valid.lpost))
+    #falp<-exp(lpost-max(lpost))
+    sims[i,1]<-sample(valid.alp1,1,T,falp)
+    #sims[i,1]<-sample(eta1,1,T,feta)
+    alp0<-sims[i,1]
+    
+    lpost <- sapply(r1,function(rhocurrent) {logpost2(c(alp0,xi0,rhocurrent),u,v,n1,pr1=pr1, pr2=pr2)})
+    #lpost <- logpost(alp1,u,v)
+    valid <- is.finite(lpost)
+    valid.r1 <- r1[valid]; valid.lpost <- lpost[valid]
+    fr<-exp(valid.lpost-max(valid.lpost))
+    #falp<-exp(lpost-max(lpost))
+    sims[i,2]<-sample(valid.r1,1,T,fr)
+    #sims[i,1]<-sample(eta1,1,T,feta)
+    r0<-sims[i,2]
+  }
+  sims <- sims[-burn:-1,] # Throw away burn in simulations
+  #sims <- sims[(1:nsim)*2,] # Discard every second simulation to reduce dependence
+  #  cat('\n Acceptance rate: ',i/jj,'\n')
+  return(sims)
+}
+```
+
+## Distribution Scenarios setup
+```{r}
+reps_per_scenario <- 1000 # Set to say 2000 for main run
+base_scenarios <- rbind(
+  expand.grid(
+    Distribution = c("BEVasy"),
+    alpha_true = 0.3,# true alpha
+    rho_true = 1),
+  
+  expand.grid(
+    Distribution = c("Binorm05"),
+    alpha_true = 1,# true alpha
+    rho_true = 1),#  true rho
+  
+  expand.grid(
+    Distribution = c("Binorm_05"),
+    alpha_true = 0.5,# true alpha
+    rho_true = 1),
+  
+  expand.grid(
+    Distribution = c("BEV","Morg"),
+    alpha_true = 1,# true alpha
+    rho_true = 1#  true rho
+    ),
+  
+  expand.grid(
+    Distribution = c("Morg"),
+    alpha_true = 1,# true alpha
+    rho_true = 1#  true rho
+    )
+)
+
+
+
+n_scenarios <- nrow(base_scenarios)
+base_scenarios$Scenario <- seq_len(n_scenarios)
+scenarios <- base_scenarios[rep(seq_len(n_scenarios), each = reps_per_scenario), ]
+scenarios$rep <- rep(seq_len(reps_per_scenario), times = n_scenarios)
+scenarios$ID <- seq_len(nrow(scenarios))
+
+# Estimate statistics functions
+get_stats <- function(PostSim2, true_value) {
+  true_value <- unname(true_value)
+  dens <- density(PostSim2)
+  interval1 <- shortestinterval(PostSim2)
+  interval2 <- unname(quantile(PostSim2, c(0.025, 0.5, 0.975)))
+  c(Mode = dens$x[which.max(dens$y)], 
+    Median = interval2[2],
+    Mean = mean(PostSim2),
+    L = interval1[1],
+    U = interval1[2],
+    L0.025 = interval2[1],
+    U0.975 = interval2[3],
+    Mode_error = dens$x[which.max(dens$y)] - true_value,
+    Median_error = interval2[2] - true_value,
+    Mean_error = mean(PostSim2) - true_value,
+    Coverage = (interval1[1] < true_value) && (interval1[2] > true_value),
+    Coverage_symmetric = (interval2[1] < true_value) && (interval2[3] > true_value),
+    Width = interval1[2] - interval1[1],
+    Width_symmetric = interval2[2] - interval2[1]
+  )
+}
+
+shortestinterval <- function(PostSim2, width=0.95) { # Coded by Sean van der Merwe, UFS
+  sort(PostSim2) -> sorted.PostSim2
+  round(length(PostSim2)*width) -> gap
+  which.min(diff(sorted.PostSim2, gap)) -> pos
+  sorted.PostSim2[c(pos, pos + gap)] }
+
+```
+
+## Parallel function for scenarios
+```{r}
+run_scenario <- function(scenario) {
+  #cat(i,' ')
+  n <- 2500
+  
+  if (scenario$Distribution %in% "BEVasy") {
+    X <-rbvevd(n, dep = 0.3,asy = c(0.5, 0.9), model = "alog")
+  }
+  if (scenario$Distribution %in% "Binorm05") {
+    X <-mvrnorm(n, c(0,0) , matrix(c(1,0.5,0.5,1),2,2))
+  }
+  if (scenario$Distribution %in% "Binorm_05") {
+    X <-mvrnorm(n, c(0,0) , matrix(c(1,-0.5,-0.5,1),2,2))
+  }
+  if (scenario$Distribution %in% "BEV") {
+    X <-rbvevd(n, dep = 0.75, model = "log")
+  }
+  if (scenario$Distribution %in% "Morg") {
+    X <-rbifgmcop(n, apar = 0.75)
+  }
+  
+  X1<-X[,1]
+  X2<-X[,2]
+  n<-length(X1)
+  
+  rx1 <- rank(X1)
+  rx2 <- rank(X2)
+  
+  Y<-matrix(c(rx1,rx2),n,2)
+  
+  Y1<-1/(-log(Y[,1]/(n+1)))
+  Y2<-1/(-log(Y[,2]/(n+1)))
+  
+  #Trans <- 1/(1-Y/(n+1)) #Pareto transformation 
+  Trans <- 1/(-log(Y/(n+1))) #Frechet transformation
+  
+  NY<-apply(Trans,1,min)
+  
+  SY<-sort(NY)
+  
+  tt<-n*0.95
+  TT<-SY[tt]
+  
+  #After finding the threshold estimate eta as the mean of the IG
+  XX<-SY[SY>TT]/TT
+  nn1<-length(XX)
+  Xi<-sum(log(XX))/(nn1-1)
+  
+  newpos<-which(NY>TT)
+  
+  newTrans<-Trans[newpos,]
+
+  newx<-newTrans[,1]/TT
+  newy<-newTrans[,2]/TT
+  
+  n1<-length(newx)
+  lam0<-1#n1/n
+  
+  th<-1#TT
+  xi0<-Xi
+  r0<-0.5
+  
+
+  PostSim2 <- simpost2(newx,newy,n1,xi0=xi0,r0=r0,pr1=pr1, pr2=pr2,sim=10000)
+  #Estimate2 <- mean(PostSim2)
+  
+  DIST = c("Morg","Binorm_05")
+  if (scenario$Distribution %in% DIST[1] || scenario$Distribution %in% DIST[2]){
+    alpha_stats <- get_stats(PostSim2[,1], 2*Xi)
+  }
+  else  {
+    alpha_stats <- get_stats(PostSim2[,1], scenario$alpha_true)
+  }
+  
+  #alpha_stats <- get_stats(PostSim2[,1], scenario$alpha_true) 
+  rho_stats <- get_stats(PostSim2[,2], scenario$rho_true)
+  
+  # dataset structure to output
+  data.frame(Distribution = scenario$Distribution,
+             Eta = Xi,
+             Parameter = rep(c("Alpha", "rho"), each = length(alpha_stats)), 
+             Statistic = rep(names(alpha_stats), times = 2), 
+             Estimate  = c(alpha_stats, rho_stats),
+             ID = scenario$ID
+  )
+}
+```
+
+##HPC program set up
+```{r}
+cl <- makePSOCKcluster(45)
+cl |> clusterEvalQ({
+  library(evd)
+  library(ReIns)
+  library(VGAM)
+  library(MASS)
+  library(parallel)
+  library(truncnorm)
+  
+})
+cl |> clusterExport(c('shortestinterval','get_stats','logpost2', 'simpost2', 'run_scenario'))
+
+scenariolist <- lapply(seq_len(nrow(scenarios)), function(i) {scenarios[i,]})
+system.time({
+  all_results_raw <- parLapplyLB(cl, scenariolist, run_scenario)
+})
+
+stopCluster(cl)
+all_results_df <- do.call(rbind, all_results_raw)
+
+#write out to specific location
+all_results_df |> saveRDS(paste0('/home/2011120421/Documents/Simulations/basics/simstudy_First_bayesianalp-1', 
+                              format(Sys.time(), "%Y-%m-%d_%H:%M"), '.rds'))
+```

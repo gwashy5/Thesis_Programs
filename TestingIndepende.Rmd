@@ -1,0 +1,401 @@
+---
+title: "TestingIndependence"
+author: "Nicholas Kwaramba"
+date: "2025-08-28"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+##Library
+```{r}
+library(evd)
+library(VGAM) 
+library(Rfast)
+library(mvtnorm)
+library(invgamma)
+library(ismev)
+library(SimCop) 
+library(copBasic) 
+library(copula) 
+library(eva)
+```
+
+
+# Simulations
+
+```{r}
+
+#--------------------------------------------------------#
+#Simulation Set-up
+
+
+mu <- c(0,0) # Mean 
+rho<-0.4 #Biv normal rho either 0.4 or 0.8
+s1<-1
+s2<-1
+nsim<-1000
+n<-200#length(wn[,1])
+NY<-matrix(0,nsim,n)
+eta <-matrix(0,nsim,n)
+UL <-matrix(0,nsim,n)
+LL <-matrix(0,nsim,n)
+Pr1<-matrix(0,nsim,n)
+Pr2<-matrix(0,nsim,n)
+Pr<-matrix(0,nsim,n)
+Pr3<-matrix(0,nsim,n)
+Pr4<-matrix(0,nsim,n)
+sigma <- matrix(c(s1^2, s1*s2*rho, s1*s2*rho, s2^2),2) # Covariance matrix
+
+# Simulation function for inverse gamma
+
+for (i in 1:(nsim)){
+  # cat(i,' ')
+  # X<- mvrnorm(n,mu , sigma)# Bivariate normal Distibution 
+  # X<- rbvevd(n, dep=0.8, model = c("log")) # change dep=0.8 to dep =0.2
+  # X<- rbifgmcop(n, 0.8) # mogernsterns distibution simulation 
+  # fc<- frankCopula(2, dim = 2) # define a Frank copula
+  # fc<- joeCopula(1.845, dim = 2) # define a Joe copula
+  # fc<-amhCopula(-0.5, dim = 2)
+  # X <- rCopula(n, fc) # use this function when simulating with Copula functions
+
+  X1<-X[,1]
+  X2<-X[,2]
+  n<-length(X1)
+  RX1<-rank(X1)
+  RX2<-rank(X2)
+  
+  Y<-matrix(c(RX1,RX2),n,2)
+  
+  
+  #Transfroms
+  Trans<-1/(1-(Y/(n+1)))#Pareto transformation 
+
+  NY[i,]<-apply(Trans,1,min)
+  SY<-sort(NY[i,])
+  
+  for (k in (5):(n)){
+    #for (k in (40):(40)){
+    # cat(k,' ')
+    t<-SY[n-k]
+    nx<-SY[SY>t]/t
+    n1<-length(nx)
+    b<-0#3.6
+    a<-0#8.25
+    eta[i,k]<-(sum(log(nx))+b)/(n1+a-1)
+    CI<-qchisq(c(.025,.975),df=2*(n1+a))#, lower.tail=TRUE)
+    LL[i,k]<-2*(sum(log(nx))+b)/CI[2]
+    UL[i,k]<-2*(sum(log(nx))+b)/CI[1]
+    
+    Pr1[i,k]<-pinvgamma(1,shape=n1+a,sum(log(nx))+b)#,lower=FALSE)
+    Pr2[i,k]<-pinvgamma(0.5,shape=n1+a,sum(log(nx))+b)
+    Pr3[i,k]<-pinvgamma(0.6,shape=n1,sum(log(nx)))
+    Pr4[i,k]<-pinvgamma(0.4,shape=n1,sum(log(nx)))
+  }
+  
+}
+
+# averaging each k over the samples
+ETA<-colMeans(eta)
+LL1<-colMeans(LL)
+UL1<-colMeans(UL)
+PROB1<-colMeans(Pr1)
+PROB2<-colMeans(Pr2)
+PROB<-PROB1 -PROB2
+PROB3<-colMeans(Pr3)
+PROB4<-colMeans(Pr4)
+PR<-PROB3 -PROB4
+
+True<- 1#(1+rho)/2 or 0.5
+
+par(mfrow = c(2, 2))
+
+# PLots
+plot(ETA[5:(n-5)] ,ylim=c(0,3),type = "l", xlab = "k",ylab = expression(eta),lwd = 3, cex.lab =1.3, cex.axis=1.2)
+#axis(1,1:3, c('55th', '70th', '85th'))
+lines(LL1[5:(n)],type = "l",lty = "dashed",col = "black")
+lines(UL1[5:(n)],type = "l",lty = "dashed",col = "black")
+abline(h=True,col = "black",lwd = 1)
+#abline(h=1,col = "black")
+
+plot(PROB1[5:(n-5)],xlab = "k",ylab = expression(P(eta < 1)),lwd = 3 )
+plot(PROB[5:(n-5)],xlab = "k",ylab = expression(paste("P(",0.5," < ",eta, " < ", 1,")")),lwd = 3,  cex.axis=1.2)
+plot(PR[5:(n-5)],xlab = "k",ylab = expression(paste("P(",0.4," < ",eta, " < ", 0.6,")")),lwd = 3, cex.axis=1.2)
+
+```
+
+#Real data wavesurge
+
+```{r}
+
+data("wavesurge")
+bb = wavesurge
+
+#pp = subset(wind,Hartford>46 & Albany>=46.042)
+
+X1<-bb[,1]
+X2<-bb[,2]
+#X1<-mydata[,1]
+#X2<-mydata[,2]
+n<-length(X1)
+RX1<-rank(X1)
+RX2<-rank(X2)
+
+Y<-matrix(c(RX1,RX2),n,2)
+
+Trans<-1/(1-(Y/(n+1))) 
+#Trans<--1/log(Y/(n+1))#Frechet transformation
+
+NY<-signif(apply(Trans,1,min),7)
+SY<-sort(NY)
+
+nsim<-1
+eta <-matrix(0,nsim,n)
+Hill <-matrix(0,nsim,n)
+UL <-matrix(0,nsim,n)
+LL <-matrix(0,nsim,n)
+Pr1<-matrix(0,nsim,n)
+Pr2<-matrix(0,nsim,n)
+Pr<-matrix(0,nsim,n)
+Pr3<-matrix(0,nsim,n)
+Pr4<-matrix(0,nsim,n)
+K<-matrix(0,1,n)
+#Testing for asyptotic independent/dependence using the Inv Gamma distribution of eta
+for (k in (1):(n-5)){
+  # for (k in (30):(30)){
+  # cat(k,' ')
+  t<-signif(SY[n-k],7)
+  nx<-SY[SY>t]/t
+  n1<-length(nx)
+  eta[k]<-(sum(log(nx)))/(n1-1)
+  Hill[k] <- sum(log(SY[(n-k+1):n]))/k - log(SY[n-k]) 
+  CI<-qchisq(c(.025,.975),df=2*(n1))#, lower.tail=TRUE)
+  LL[k]<-2*(sum(log(nx)))/CI[2]
+  UL[k]<-2*(sum(log(nx)))/CI[1]
+  
+  Pr1[k]<-pinvgamma(1,shape=n1,sum(log(nx)))#,lower=FALSE)
+  Pr2[k]<-pinvgamma(0.5,shape=n1,sum(log(nx)))
+  Pr3[k]<-pinvgamma(0.6,shape=n1,sum(log(nx)))
+  Pr4[k]<-pinvgamma(0.4,shape=n1,sum(log(nx)))
+}
+
+PROB<-Pr1-Pr2
+PROB2<-Pr3-Pr4
+
+par(mfrow = c(2, 2))
+
+rho=0.6227
+True<-  (1+rho)/2
+
+
+plot(eta[5:(n-10)] ,ylim=c(0,2),type = "l", xlab = "k",ylab = "η",lwd = 2)#, xaxt='n')
+par(new=TRUE)
+plot(Hill[5:(n-10)] ,ylim=c(0,2),type = "l",lty = 2, xlab = "k",ylab = "η",lwd = 2)
+#axis(1,1:3, c('55th', '70th', '85th'))
+lines(LL[5:(n-5)],type = "l",lty = "dashed",col = "black")
+lines(UL[5:(n-5)],type = "l",lty = "dashed",col = "black")
+abline(h=True,col = "black")
+legend('bottomright', legend = c(expression(eta[B]),expression(eta[H])), lty = c(1,2))
+
+
+plot(Pr1[5:(n-10)],xlab = "k",ylab = "P(η < 1)")
+plot(PROB[5:(n-10)],xlab = "k",ylab = "P(0.5 < η < 1)")
+plot(PROB2[5:(n-10)],xlab = "k",ylab = "P(0.4 < η < 6)")
+
+# plot(eta[5:(n-10)] ,ylim=c(0,2),type = "l", xlab = "k",ylab = expression(eta),lwd = 3, cex.lab =1.3, cex.axis=1.2)
+# par(new=TRUE)
+# plot(Hill[5:(n-10)] ,ylim=c(0,2),type = "l",lty = 2, xlab = "k",ylab = expression(eta),lwd = 3,cex.lab =1.3, cex.axis=1.2)
+# #axis(1,1:3, c('55th', '70th', '85th'))
+# lines(LL1[5:(n-10)],type = "l",lty = "dot",col = "black")
+# lines(UL1[5:(n-10)],type = "l",lty = "dot",col = "black")
+# abline(h=True,col = "black",lwd = 1)
+# #abline(h=1,col = "black")
+# 
+plot(Pr1[5:(n-5)],xlab = "k",ylab = expression(P(eta < 1)),lwd = 2 ,pch = 19)
+plot(PROB[5:(n-5)],xlab = "k",ylab = expression(paste("P(",0.5," < ",eta, " < ", 1,")")),lwd = 2,  cex.axis=1.2,pch = 19)
+plot(PROB2[5:(n-5)],xlab = "k",ylab = expression(paste("P(",0.4," < ",eta, " < ", 0.6,")")),lwd = 2, cex.axis=1.2,pch = 19)
+
+
+##After inspecting the graph decide on a threshold that represents a stable area. And see whether asymptotic dependence/independence is present
+
+t1<-1.92
+t2<-0.179
+
+for (i in 3:(n-5)){ 
+  K[,i]<-(X1[i]>t1 && X2[i]>t2)
+}
+NewX1<-X1[K==1]
+NewX2<-X2[K==1]
+
+nn<-length(NewX1)
+NewX<-matrix(c(NewX1,NewX2),nn,2)
+plot(NewX, xlab=expression(X[1] > t[1]),ylab=expression(X[2] > t[2]))
+#abline(h=0.5,v=8)#manually checking for P(X>x,Y>y)
+#plot(NewX,xlab="X1>t1",ylab="X2>t2")
+
+#Fit a copula to the jont data above the thresholds.
+
+#Goodness of fit of the copula
+cop_model <- gumbelCopula() #Copula package
+m <- pobs(as.matrix(NewX))
+fit <- fitCopula(cop_model, m, method = 'ml') 
+alpha <-coef(fit)
+alpha
+#Goodness of fit of the copula
+
+GOF<-gofEVCopula(gumbelCopula(), NewX, 1000,method="itau") #Interpret the p value.
+
+#GOF<- gofCopula(joeCopula(), x = NewX, estim.method = "itau") #Interpret the p value.
+GOF
+
+alpha<-1/GOF$parameter
+#Marginal GPD fit
+
+f1 <-gpd.fit(X1,t1)
+PAR1<-f1$mle
+f2 <-gpd.fit(X2,t2)
+PAR2<-f2$mle
+
+x1<-8 #P(X<8)
+y1<-0.5 #P(Y<0.5)
+U<-1-(1+(PAR1[2]*(x1-t1[1])/PAR1[1]))^(-1/PAR1[2])
+V<-1-(1+(PAR2[2]*(y1-t2[1])/PAR2[1]))^(-1/PAR2[2])
+
+#Calculating the joint tail probability witht a copula
+BECOP<- exp(-((-1/log(U))^(-1/alpha)+(-1/log(V))^(-1/alpha))^(alpha))#Bivariate extreme copula
+
+FBAR<-1-U-V+BECOP #Survival function of the copula
+```
+
+# fitting fremantle data
+
+```{r}
+
+data(fremantle)
+bb =fremantle[,c(2,3)]
+
+X1<-bb[,1]
+X2<-bb[,2]
+#X1<-mydata[,1]
+#X2<-mydata[,2]
+n<-length(X1)
+RX1<-rank(X1)
+RX2<-rank(X2)
+
+Y<-matrix(c(RX1,RX2),n,2)
+
+Trans<- 1/(1-(Y/(n+1)))#Frechet transformation 
+
+NY<-signif(apply(Trans,1,min),7)
+SY<-sort(NY)
+
+nsim<-1
+eta <-matrix(0,nsim,n)
+Hill <-matrix(0,nsim,n)
+UL <-matrix(0,nsim,n)
+LL <-matrix(0,nsim,n)
+Pr1<-matrix(0,nsim,n)
+Pr2<-matrix(0,nsim,n)
+Pr<-matrix(0,nsim,n)
+Pr3<-matrix(0,nsim,n)
+Pr4<-matrix(0,nsim,n)
+K<-matrix(0,1,n)
+#Testing for asyptotic independent/dependence using the Inv Gamma distribution of eta
+for (k in (5):(n-10)){
+  # for (k in (30):(30)){
+  # cat(k,' ')
+  t<-signif(SY[n-k],7)
+  nx<-SY[SY>t]/t
+  n1<-length(nx)
+  eta[k]<-(sum(log(nx)))/(n1-1)
+  Hill[k] <- sum(log(SY[(n-k+1):n]))/k - log(SY[n-k])
+  CI<-qchisq(c(.025,.975),df=2*(n1))#, lower.tail=TRUE)
+  LL[k]<-2*(sum(log(nx)))/CI[2]
+  UL[k]<-2*(sum(log(nx)))/CI[1]
+  
+  Pr1[k]<-pinvgamma(1,shape=n1,sum(log(nx)))#,lower=FALSE)
+  Pr2[k]<-pinvgamma(0.5,shape=n1,sum(log(nx)))
+  Pr3[k]<-pinvgamma(0.6,shape=n1,sum(log(nx)))
+  Pr4[k]<-pinvgamma(0.4,shape=n1,sum(log(nx)))
+}
+
+PROB<-Pr1-Pr2
+PROB2<-Pr3-Pr4
+
+par(mfrow = c(2, 2))
+
+rho=0.4485
+True<- (1+rho)/2
+
+
+plot(eta[5:(n-10)] ,ylim=c(0,2),type = "l", xlab = "k",ylab = "η",lwd = 2)#, xaxt='n')
+par(new=TRUE)
+plot(Hill[5:(n-10)] ,ylim=c(0,2),type = "l",lty = 2, xlab = "k",ylab = "η",lwd = 2)
+#axis(1,1:3, c('55th', '70th', '85th'))
+lines(LL[5:(n-5)],type = "l",lty = "dotted",col = "black")
+lines(UL[5:(n-5)],type = "l",lty = "dotted",col = "black")
+abline(h=True,col = "black")
+legend('bottomright', legend = c(expression(eta[B]),expression(eta[H])), lty = c(1,2))
+
+
+plot(Pr1[5:(n-10)],xlab = "k",ylab = "P(η < 1)")
+plot(PROB[5:(n-10)],xlab = "k",ylab = "P(0.5 < η < 1)")
+plot(PROB2[5:(n-10)],xlab = "k",ylab = "P(0.4 < η < 6)")
+
+# plot(Pr1[5:(n-5)],xlab = "k",ylab = expression(P(eta < 1)),lwd = 2 ,pch = 19)
+# plot(PROB[5:(n-5)],xlab = "k",ylab = expression(paste("P(",0.5," < ",eta, " < ", 1,")")),lwd = 2,  cex.axis=1.2,pch = 19)
+# plot(PROB2[5:(n-5)],xlab = "k",ylab = expression(paste("P(",0.4," < ",eta, " < ", 0.6,")")),lwd = 2, cex.axis=1.2,pch = 19)
+
+plot(bb)
+
+##After inspecting the graph decide on a threshold that represents a stable area. And see whether asymptotic dependence/independence is present
+
+
+t1<-1.43
+t2<-0.28
+
+for (i in 1:(n)){ 
+  K[,i]<-(X1[i]>t1 && X2[i]>t2)
+}
+NewX1<-X1[K==1]
+NewX2<-X2[K==1]
+
+#plot(bb)
+
+nn<-length(NewX1)
+NewX<-matrix(c(NewX1,NewX2),nn,2)
+plot(NewX, xlab=expression(X[1] > t[1]),ylab=expression(X[2] > t[2]))
+#abline(h=0.5,v=1.7) #manually checking for P(X>x,Y>y)
+
+#Fit a copula to the joint data above the thresholds.
+
+cop_model <- normalCopula() #Copula package
+m <- pobs(as.matrix(NewX))
+fit <- fitCopula(cop_model, m, method = 'ml') 
+alpha <-coef(fit)
+alpha
+
+#Goodness of fit of the copula
+
+GOF<-gofCopula(normalCopula(dim=2), NewX, 1000,ties = TRUE,optim.method= "BFGS") #Interpret the p value.
+GOF
+alpha<-GOF$parameter
+#Marginal GPD fit
+f1 <-gpd.fit(X1,t1)
+PAR1<-f1$mle
+f2 <-gpd.fit(X2,t2)
+PAR2<-f2$mle
+
+x1<-1.7 #P(X<400)
+y1<-0.9 #P(Y<400)
+U<-1-(1+(PAR1[2]*(x1-t1[1])/PAR1[1]))^(-1/PAR1[2])
+V<-1-(1+(PAR2[2]*(y1-t2[1])/PAR2[1]))^(-1/PAR2[2])
+#Calculating the joint tail probability witht a copula
+
+NorCop<-pCopula(c(U,V), copula = normalCopula(alpha, dim = 2))
+
+FBAR<-1-U-V+NorCop #Survival function of the copula
+
+```
